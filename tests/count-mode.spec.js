@@ -216,3 +216,114 @@ test('undo sends the value from before the entry and what it left behind', async
   ).toBe(93);
   expect(undo.body.expect, 'and saying what the entry left, so the server can refuse a stale undo').toBe(12);
 });
+
+// --- the row while the save is in flight -----------------------------------
+//
+// Helena Maple, 9/29/26: the sheet saved 15 and the log read "0 → 15", but
+// the phone's "This session" row read "0 → null". The reply was sound. The
+// row was drawn while the POST was still out -- Apps Script takes 2-5 s, and
+// a phone that loses signal after the server commits never gets the answer at
+// all -- and a row with no answer yet printed the empty slot as the word
+// "null". The unit was a red herring: it never travels, and the server reads
+// it off the sheet only for the log line.
+
+const HELENA = item({
+  id: 89, name: 'Helena Maple', qty: 0, unit: '', category: 'NURSERY STOCK',
+  lastAudited: '2026-09-29', auditedBy: 'Matt',
+});
+
+test('a row still saving never reads "null", and reads the sheet\'s answer once it lands', async ({ page }) => {
+  let release;
+  const held = new Promise((r) => { release = r; });
+  const calls = await stubBackend(page, {
+    getAll: { items: [HELENA] },
+    // Replace with 15 on a row at 0: the server says 0 -> 15, delta 15.
+    auditCount: () => held.then(() => ({
+      status: 'ok', before: 0, after: 15, delta: 15, lastAudited: '2026-09-29', auditedBy: 'Matt',
+    })),
+  });
+  await bootApp(page);
+  await openCountOn(page, 89);
+  await typeCount(page, 15);
+  await page.click('#countReplaceBtn');
+
+  // The click returns once countCommit has queued the entry and drawn the
+  // row; the reply is still held, so this is the screen in the yard mid-save.
+  const row = page.locator('.count-row').first();
+  const status = await page.evaluate(() => countEntries[0] && countEntries[0].status);
+  expect(status, 'the reply has not landed yet').toBe('pending');
+  const inFlight = await row.textContent();
+  expect(inFlight).toContain('Helena Maple');
+  expect(inFlight, 'an answer that has not arrived is not the word "null"').not.toContain('null');
+  expect(inFlight).not.toContain('undefined');
+  await expect(row, 'the row is visibly still saving').toHaveClass(/pending/);
+
+  release();
+  await page.waitForFunction(() => countEntries[0] && countEntries[0].status === 'ok', null, { timeout: 5000 });
+
+  const landed = await row.textContent();
+  expect(landed, 'the sheet said 15, and that is what the row reads').toContain('0 → 15');
+  expect(landed).not.toContain('null');
+  await expect(row).not.toHaveClass(/pending/);
+  expect(await page.evaluate(() => countItemById(89).qty)).toBe(15);
+
+  // The wire. The unit is not on it, so an empty unit cannot reach this path.
+  const sent = calls.filter((c) => c.action === 'auditCount');
+  expect(sent.length).toBe(1);
+  expect(sent[0].body.mode).toBe('replace');
+  expect(sent[0].body.n).toBe(15);
+  expect(String(sent[0].body.id)).toBe('89');
+  expect(Object.keys(sent[0].body).sort(), 'action, id, mode, n and the token -- nothing else')
+    .toEqual(['action', 'id', 'mode', 'n', 'token']);
+});
+
+// --- the audited date, as the sheet actually hands it back -----------------
+//
+// Count mode writes Last Audited as the string "2026-09-29". Sheets turns that
+// into a date cell, so getAll hands it back as "2026-09-29T07:00:00.000Z" --
+// item 89 Helena Maple and item 200 both read exactly that after the 9/29/26
+// audits. The reply to the count itself still says "2026-09-29", so the row
+// looked right in the yard and went wrong on the next reload: appending
+// "T00:00:00" to the datetime form makes an Invalid Date, which read as
+// "never counted" and pushed every audited plant into the Unverified filter.
+
+test('a date the sheet hands back as a datetime still counts the days', async ({ page }) => {
+  await stubBackend(page, { getAll: { items: [
+    // Two counted on 9/29/26, one in each shape the app meets, and one never.
+    item({ id: 89, name: 'Helena Maple', qty: 3, unit: '', lastAudited: '2026-09-29T07:00:00.000Z', auditedBy: 'Matt' }),
+    item({ id: 200, name: 'Common Purple Lilac (Bailey)', qty: 12, lastAudited: '2026-09-29', auditedBy: 'Matt' }),
+    item({ id: 2, name: 'Karl Foerster Reed Grass', qty: 65, lastAudited: '' }),
+  ] } });
+  // Freeze the clock at noon on 10/23/26. On paper: Sep 29 to Sep 30 is one
+  // day, Sep 30 to Oct 23 is 23 more -- 24 days and a half, floored to 24.
+  await page.clock.setFixedTime(new Date('2026-10-23T12:00:00'));
+  await bootApp(page);
+
+  // The main list's Unverified count: the grass was never counted, the other
+  // two were counted 24 days ago, well inside 60.
+  const unverified = await page.locator('#statStale').textContent();
+  expect(unverified, 'one never counted; two counted 24 days ago are not unverified').toBe('1');
+
+  await page.evaluate(() => openCount());
+  const hitsFor = async (q) => {
+    await page.fill('#countSearch', q);
+    await page.locator('#countSearch').dispatchEvent('input');
+    return {
+      when: await page.locator('.count-hit .count-hit-qty').allTextContents(),
+      stale: await page.locator('.count-hit .count-hit-qty.stale').count(),
+    };
+  };
+
+  const maple = await hitsFor('Helena');
+  expect(maple.when.length).toBe(1);
+  expect(maple.when[0], 'the datetime shape reads 24 days, not never counted').toMatch(/· 24d$/);
+  expect(maple.stale, '24 days is not stale').toBe(0);
+
+  const lilac = await hitsFor('Lilac');
+  expect(lilac.when[0], 'the plain date shape, same day, same answer').toMatch(/· 24d$/);
+  expect(lilac.stale).toBe(0);
+
+  const grass = await hitsFor('Karl');
+  expect(grass.when[0], 'a blank stamp still reads never counted').toContain('never counted');
+  expect(grass.stale, 'and never counted is stale').toBe(1);
+});

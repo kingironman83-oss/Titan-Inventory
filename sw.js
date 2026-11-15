@@ -29,7 +29,7 @@
  * the imagery itself is replaced.
  */
 
-const SHELL_VERSION = 'v5';
+const SHELL_VERSION = 'v6';
 const PHOTO_VERSION = 'v1';
 const SHELL_CACHE = `ti-shell-${SHELL_VERSION}`;
 const PHOTO_CACHE = `ti-photos-${PHOTO_VERSION}`;

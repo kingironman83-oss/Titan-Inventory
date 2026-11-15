@@ -62,6 +62,9 @@ async function stubBackend(page, responses) {
 
     let answer = table[action];
     if (typeof answer === 'function') answer = answer(body, calls.length);
+    // A function may hand back a promise, so a test can hold the reply and
+    // look at the screen while the save is still in flight.
+    if (answer && typeof answer.then === 'function') answer = await answer;
     if (answer === undefined) answer = {};
 
     await route.fulfill({

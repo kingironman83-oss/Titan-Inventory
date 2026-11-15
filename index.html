@@ -5042,7 +5042,13 @@ function countedThisSession(id) {
 
 function countDaysSince(iso) {
   if (!iso) return null;
-  var then = new Date(String(iso) + 'T00:00:00');
+  // The count reply hands the stamp over as written, "2026-09-29". The sheet
+  // turns it into a date cell and getAll hands it back as a datetime,
+  // "2026-09-29T07:00:00.000Z" (midnight in the sheet's zone, which is behind
+  // UTC, so the UTC date is the day that was stamped). The day is the first
+  // ten characters either way; appending a time to the long form made an
+  // Invalid Date, and every audited plant read "never counted" on reload.
+  var then = new Date(String(iso).slice(0, 10) + 'T00:00:00');
   if (isNaN(then.getTime())) return null;
   return Math.floor((Date.now() - then.getTime()) / 86400000);
 }
@@ -5147,9 +5153,12 @@ function renderCount(keepSearch) {
   } else {
     countEntries.slice(0, 20).forEach(function (e) {
       var cls = e.status === 'pending' ? ' pending' : (e.status === 'failed' ? ' failed' : '');
+      // An entry has no answer until the sheet gives one. While the POST is out
+      // (2-5 s on Apps Script, longer on a weak signal) the slot is an ellipsis,
+      // never the unset value: printed raw it read "0 → null" in the yard.
       var shown = e.status === 'failed'
         ? countEsc(t('countFailed'))
-        : e.before + ' &rarr; <span class="count-row-n">' + e.after + '</span>';
+        : e.before + ' &rarr; <span class="count-row-n">' + (e.after == null ? '&hellip;' : e.after) + '</span>';
       var undoBtn = e.status === 'ok'
         ? '<button class="count-undo" onclick="countUndoEntry(' + e.seq + ')">' + countEsc(t('countUndo')) + '</button>'
         : '';

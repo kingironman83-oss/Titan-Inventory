@@ -80,6 +80,18 @@ const MUTATIONS = [
     caughtBy: 'undo sends the value from before',
   },
   {
+    name: 'print the answer slot raw while the save is still out, which reads "0 → null"',
+    find: "        : e.before + ' &rarr; <span class=\"count-row-n\">' + (e.after == null ? '&hellip;' : e.after) + '</span>';",
+    replace: "        : e.before + ' &rarr; <span class=\"count-row-n\">' + e.after + '</span>';",
+    caughtBy: 'still saving never reads',
+  },
+  {
+    name: 'parse the audit stamp whole, so the datetime the sheet returns reads "never counted"',
+    find: "  var then = new Date(String(iso).slice(0, 10) + 'T00:00:00');",
+    replace: "  var then = new Date(String(iso) + 'T00:00:00');",
+    caughtBy: 'hands back as a datetime',
+  },
+  {
     name: 'turn the count field into a text box, losing the browser-side guard',
     find: '\'<input class="count-input" id="countNum" type="number" inputmode="numeric" min="0" step="1" \' +',
     replace: '\'<input class="count-input" id="countNum" type="text" inputmode="numeric" min="0" step="1" \' +',
